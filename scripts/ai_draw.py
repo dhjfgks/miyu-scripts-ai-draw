@@ -547,10 +547,12 @@ def response_format_rejected(exc, fmt):
     if exc.code not in (400, 422):
         return False
     detail = exc.detail.lower()
-    return "response_format" in detail or (bool(fmt) and fmt in detail)
+    if "response_format" in detail:
+        return True
+    return bool(fmt) and re.search(rf"(?<![a-z0-9_]){re.escape(fmt)}(?![a-z0-9_])", detail) is not None
 
 
-def openai_generate(settings, base_url, key, model, prompt, aspect, notes, timeout):
+def openai_generate(settings, base_url, key, model, prompt, aspect, notes, deadline):
     """OpenAI 和兼容接口的 generations：response_format 逐个试。
 
     非 gpt-image 模型按 b64_json → url → 不传的顺序试：先要直接交图，省一次
@@ -575,9 +577,12 @@ def openai_generate(settings, base_url, key, model, prompt, aspect, notes, timeo
         attempt = dict(fields)
         if fmt:
             attempt["response_format"] = fmt
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            fail("生图还没画完就到了超时。画质、尺寸调低些，或者在软件包页把超时调长")
         try:
             response = parse_json(call_api(url, json.dumps(attempt, ensure_ascii=False).encode(),
-                                            headers, timeout, key))
+                                            headers, max(1, int(remaining)), key))
         except HttpError as exc:
             if index == len(formats) - 1 or not response_format_rejected(exc, fmt):
                 fail(f"生图接口回了 {exc.code}：{exc.detail}")
@@ -748,7 +753,7 @@ def main():
             fail(f"生图接口回了 {exc.code}：{exc.detail}")
     else:
         url = endpoint(base_url, "images/generations")
-        response = openai_generate(settings, base_url, key, model, prompt, aspect, notes, timeout)
+        response = openai_generate(settings, base_url, key, model, prompt, aspect, notes, started + timeout)
     download_timeout = max(REFERENCE_TIMEOUT, int(started + timeout - time.monotonic()))
     data, revised = extract_image(response, (urllib.parse.urlsplit(url).hostname or "").lower(), download_timeout)
     elapsed = time.monotonic() - started
